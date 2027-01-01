@@ -43,6 +43,7 @@ jobs:
     permissions:
       contents: write
       actions: write
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,6 +58,10 @@ jobs:
           git tag "$tag"
           git push origin "$tag"
           gh workflow run deploy.yml --ref "$tag"
+          pr=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" --jq '.[0].number // empty')
+          if [ -n "$pr" ]; then
+            gh pr comment "$pr" --body "<!-- deploy:$tag --> ⏳ Deploying \`$tag\`: [view run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})"
+          fi
 
   deploy:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -66,21 +71,44 @@ jobs:
       contents: read
       pages: write
       id-token: write
-      pull-requests: write   # to comment on the merged PR
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
-      - name: Comment on merged PR
+
+  # Updates the PR comment created by the tag job with the final result.
+  notify:
+    if: always() && startsWith(github.ref, 'refs/tags/v')
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Update PR comment
         env:
           GH_TOKEN: ${{ github.token }}
-          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
           TAG: ${{ github.ref_name }}
+          RESULT: ${{ needs.deploy.result }}
+          PAGE_URL: ${{ needs.deploy.outputs.page_url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          pr=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" --jq '.[0].number // empty')
-          if [ -n "$pr" ]; then
-            gh pr comment "$pr" --repo "${{ github.repository }}" \
-              --body "Deployed as \`$TAG\`: $PAGE_URL"
+          repo="${{ github.repository }}"
+          pr=$(gh api "repos/$repo/commits/${{ github.sha }}/pulls" --jq '.[0].number // empty')
+          [ -n "$pr" ] || exit 0
+          if [ "$RESULT" = "success" ]; then
+            body="✅ Deployed \`$TAG\`: $PAGE_URL ([run]($RUN_URL))"
+          else
+            body="❌ Deploy of \`$TAG\` failed: [view run]($RUN_URL)"
+          fi
+          body="<!-- deploy:$TAG --> $body"
+          id=$(gh api "repos/$repo/issues/$pr/comments" --paginate \
+            --jq ".[] | select(.body | contains(\"<!-- deploy:$TAG -->\")) | .id" | tail -1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$repo/issues/comments/$id" -f body="$body"
+          else
+            gh pr comment "$pr" --repo "$repo" --body "$body"
           fi
