@@ -52,7 +52,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          today=$(date -u +%Y.%m.%d)
+          today=$(TZ=America/Chicago date +%Y.%m.%d)
           n=$(git tag -l "v${today}.*" | wc -l | tr -d ' ')
           tag="v${today}.$((n + 1))"
           git tag "$tag"
