@@ -23,17 +23,22 @@ jobs:
       - run: npm ci
       - run: npm run build -- --base-href /photo/
       - if: github.event_name == 'push'
-        run: cp dist/photo/browser/index.html dist/photo/browser/404.html
+        run: |
+          cd dist/joelshawphotog/browser
+          # SSR builds emit index.csr.html; Pages needs a static index.html
+          [ -f index.html ] || cp index.csr.html index.html
+          cp index.html 404.html
       - if: github.event_name == 'push'
         uses: actions/upload-pages-artifact@v3
         with:
-          path: dist/photo/browser
+          path: dist/joelshawphotog/browser
   deploy:
     if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write   # to push the version tag
+      pull-requests: write   # to comment on the merged PR
       pages: write
       id-token: write
     environment:
@@ -52,3 +57,14 @@ jobs:
           tag="v${today}.$((n + 1))"
           git tag "$tag"
           git push origin "$tag"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Comment on merged PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          pr=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" --jq '.[0].number // empty')
+          if [ -n "$pr" ]; then
+            gh pr comment "$pr" --repo "${{ github.repository }}" \
+              --body "Deployed as \`$TAG\`: $PAGE_URL"
+          fi
