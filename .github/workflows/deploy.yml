@@ -6,11 +6,9 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:   # started by the tag job below, run against the new tag
 permissions:
   contents: read
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -22,46 +20,64 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build -- --base-href /photo/
-      - if: github.event_name == 'push'
+      - if: startsWith(github.ref, 'refs/tags/v')
         run: |
           cd dist/joelshawphotog/browser
           # SSR builds emit index.csr.html; Pages needs a static index.html
           [ -f index.html ] || cp index.csr.html index.html
           cp index.html 404.html
-      - if: github.event_name == 'push'
+      - if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-pages-artifact@v3
         with:
           path: dist/joelshawphotog/browser
-  deploy:
-    if: github.event_name == 'push'
+
+  # On merge to main: create vYYYY.MM.DD.N and start this workflow on that tag.
+  # Tags pushed with GITHUB_TOKEN don't trigger workflows, but workflow_dispatch does.
+  tag:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
+    concurrency:
+      group: create-tag
+      cancel-in-progress: false
     permissions:
-      contents: write   # to push the version tag
-      pull-requests: write   # to comment on the merged PR
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      contents: write
+      actions: write
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - id: deployment
-        uses: actions/deploy-pages@v4
-      - name: Create version tag
+      - name: Create tag and start deploy
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           today=$(date -u +%Y.%m.%d)
           n=$(git tag -l "v${today}.*" | wc -l | tr -d ' ')
           tag="v${today}.$((n + 1))"
           git tag "$tag"
           git push origin "$tag"
-          echo "TAG=$tag" >> "$GITHUB_ENV"
+          gh workflow run deploy.yml --ref "$tag"
+
+  deploy:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      pull-requests: write   # to comment on the merged PR
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
       - name: Comment on merged PR
         env:
           GH_TOKEN: ${{ github.token }}
           PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          TAG: ${{ github.ref_name }}
         run: |
           pr=$(gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/pulls" --jq '.[0].number // empty')
           if [ -n "$pr" ]; then
