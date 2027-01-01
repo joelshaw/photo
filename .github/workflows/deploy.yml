@@ -23,11 +23,15 @@ jobs:
       - run: npm ci
       - run: npm run build -- --base-href /photo/
       - if: github.event_name == 'push'
-        run: cp dist/photo/browser/index.html dist/photo/browser/404.html
+        run: |
+          cd dist/joelshawphotog/browser
+          # SSR builds emit index.csr.html; Pages needs a static index.html
+          [ -f index.html ] || cp index.csr.html index.html
+          cp index.html 404.html
       - if: github.event_name == 'push'
         uses: actions/upload-pages-artifact@v3
         with:
-          path: dist/photo/browser
+          path: dist/joelshawphotog/browser
   deploy:
     if: github.event_name == 'push'
     needs: build
